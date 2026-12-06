@@ -40,7 +40,8 @@ class RuntimeLogStore @Inject constructor() {
 
     fun clear(projectId: String) {
         synchronized(lock) {
-            buffers.remove(projectId)?.value = emptyList()
+            // Keep the flow that existing observers are collecting.
+            buffers[projectId]?.value = emptyList()
         }
     }
 
