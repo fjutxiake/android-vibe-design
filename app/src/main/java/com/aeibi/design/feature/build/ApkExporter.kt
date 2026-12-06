@@ -8,9 +8,12 @@ import com.reandroid.apk.ApkModule
 import com.reandroid.app.AndroidManifest
 import com.reandroid.archive.FileInputSource
 import java.io.File
+import java.net.URI
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.cert.X509Certificate
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 class ApkExporter(private val context: Context) {
     fun export(
@@ -22,6 +25,9 @@ class ApkExporter(private val context: Context) {
         output: File,
         projectIcon: File? = null
     ): File {
+        // 导出前校验 workspace 配置——shell 端曾因原样拷贝畸形 vibe.config.json 而
+        // 启动即闪退（issue #62 P0-2）。畸形应在此处让导出失败，而不是发出必崩的包。
+        validateWorkspaceConfig(workspace)
         val template = File.createTempFile("shell-", ".apk", context.cacheDir)
         val unsigned = File.createTempFile("unsigned-", ".apk", context.cacheDir)
         try {
@@ -69,7 +75,7 @@ class ApkExporter(private val context: Context) {
                         apk.add(FileInputSource(file, "assets/frontend_app/$path"))
                     }
 
-                File(workspace, "vibe.config.json")
+                File(workspace, CONFIG_FILE)
                     .takeIf(File::isFile)
                     ?.let { apk.add(FileInputSource(it, "assets/vibe.config.json")) }
 
@@ -82,6 +88,35 @@ class ApkExporter(private val context: Context) {
         } finally {
             template.delete()
             unsigned.delete()
+        }
+    }
+
+    private fun validateWorkspaceConfig(workspace: File) {
+        val configFile = File(workspace, CONFIG_FILE)
+        val text = configFile.takeIf(File::isFile)?.readText() ?: return
+        val config = runCatching {
+            configJson.decodeFromString(ExportConfig.serializer(), text)
+        }.getOrElse { error ->
+            throw IllegalStateException("vibe.config.json is invalid", error)
+        }
+        val build = config.build
+        require(build.mode in SUPPORTED_BUILD_MODES) {
+            "Unsupported build mode in vibe.config.json: ${build.mode}"
+        }
+        require(isWorkspaceRelative(build.root) && (build.fallback == null || isWorkspaceRelative(build.fallback))) {
+            "vibe.config.json root and fallback must stay inside the workspace"
+        }
+        val entryPath = if (build.mode == "http-server") {
+            val uri = runCatching { URI(build.entry) }.getOrNull()
+            require(uri != null && !uri.isAbsolute && uri.rawAuthority == null) {
+                "vibe.config.json entry must be a local URL path"
+            }
+            uri.path.orEmpty().removePrefix("/")
+        } else {
+            build.entry
+        }
+        require(isWorkspaceRelative(entryPath)) {
+            "vibe.config.json entry must stay inside the workspace"
         }
     }
 
@@ -157,5 +192,28 @@ class ApkExporter(private val context: Context) {
         const val PROJECT_ICON_RESOURCE_PATH = "res/drawable/project_icon.png"
         const val DYNAMIC_RECEIVER_PERMISSION_SUFFIX = "DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         const val STARTUP_PROVIDER_AUTHORITY_SUFFIX = "androidx-startup"
+        const val CONFIG_FILE = "vibe.config.json"
+        val SUPPORTED_BUILD_MODES = listOf("asset-loader", "http-server")
+        val configJson = Json { ignoreUnknownKeys = true }
+
+        private val windowsDrive = Regex("^[A-Za-z]:")
+
+        fun isWorkspaceRelative(path: String): Boolean = !path.startsWith('/') &&
+            '\\' !in path &&
+            '\u0000' !in path &&
+            !windowsDrive.containsMatchIn(path) &&
+            path.split('/').none { it == ".." }
     }
 }
+
+/** 与 shell 模块的 WorkspaceConfig/WebRuntimeConfig 结构一致的导出侧校验模型。 */
+@Serializable
+private data class ExportConfig(val build: ExportBuildConfig = ExportBuildConfig())
+
+@Serializable
+private data class ExportBuildConfig(
+    val mode: String = "asset-loader",
+    val root: String = ".",
+    val entry: String = "index.html",
+    val fallback: String? = "index.html"
+)
