@@ -84,13 +84,28 @@ Java_com_aeibi_design_data_versions_git_Libgit2_openOrInit(JNIEnv *env, jobject 
     return (jlong)(intptr_t)repo;
 }
 
+static int lookup_tree(git_tree **tree, git_repository *repo, const char *revision) {
+    git_object *target = NULL;
+    git_object *peeled = NULL;
+    int error = git_revparse_single(&target, repo, revision);
+    if (error == 0) error = git_object_peel(&peeled, target, GIT_OBJECT_TREE);
+    git_object_free(target);
+    if (error == 0) *tree = (git_tree *)peeled;
+    return error;
+}
+
 JNIEXPORT jstring JNICALL
-Java_com_aeibi_design_data_versions_git_Libgit2_commitAll(JNIEnv *env, jobject thiz,
-                                                                jlong handle, jstring message) {
+Java_com_aeibi_design_data_versions_git_Libgit2_commit(JNIEnv *env, jobject thiz,
+                                                       jlong handle, jstring message,
+                                                       jstring restored_revision) {
     ensure_init();
     git_repository *repo = handle_to_repo(handle);
     const char *msg = (*env)->GetStringUTFChars(env, message, NULL);
-    if (msg == NULL) {
+    if (msg == NULL) return NULL;
+    const char *revision = restored_revision == NULL ? NULL :
+        (*env)->GetStringUTFChars(env, restored_revision, NULL);
+    if (restored_revision != NULL && revision == NULL) {
+        (*env)->ReleaseStringUTFChars(env, message, msg);
         return NULL;
     }
 
@@ -104,13 +119,18 @@ Java_com_aeibi_design_data_versions_git_Libgit2_commitAll(JNIEnv *env, jobject t
     char hex[GIT_OID_MAX_HEXSIZE + 1];
 
     if ((error = git_repository_index(&index, repo)) < 0) goto done;
-    if ((error = git_index_add_all(index, NULL, GIT_INDEX_ADD_DEFAULT, NULL, NULL)) < 0) goto done;
-    if ((error = git_index_update_all(index, NULL, NULL, NULL)) < 0) goto done;
+    if (revision != NULL) {
+        // 恢复记录使用目标版本的树，不从已保留本地文件的工作区重新添加文件。
+        if ((error = lookup_tree(&tree, repo, revision)) < 0) goto done;
+        if ((error = git_index_read_tree(index, tree)) < 0) goto done;
+    } else {
+        git_oid tree_id;
+        if ((error = git_index_add_all(index, NULL, GIT_INDEX_ADD_DEFAULT, NULL, NULL)) < 0) goto done;
+        if ((error = git_index_update_all(index, NULL, NULL, NULL)) < 0) goto done;
+        if ((error = git_index_write_tree(&tree_id, index)) < 0) goto done;
+        if ((error = git_tree_lookup(&tree, repo, &tree_id)) < 0) goto done;
+    }
     if ((error = git_index_write(index)) < 0) goto done;
-
-    git_oid tree_id;
-    if ((error = git_index_write_tree(&tree_id, index)) < 0) goto done;
-    if ((error = git_tree_lookup(&tree, repo, &tree_id)) < 0) goto done;
     if ((error = git_signature_now(&signature, "Vibe Design", "vibe-design@local.app")) < 0) goto done;
 
     size_t parent_count = 0;
@@ -141,6 +161,7 @@ done:
     if (parent != NULL) git_commit_free(parent);
     if (tree != NULL) git_tree_free(tree);
     if (index != NULL) git_index_free(index);
+    if (revision != NULL) (*env)->ReleaseStringUTFChars(env, restored_revision, revision);
     (*env)->ReleaseStringUTFChars(env, message, msg);
     if (result == NULL) {
         throw_last_error(env, "git commit failed");
@@ -226,22 +247,19 @@ Java_com_aeibi_design_data_versions_git_Libgit2_checkoutTree(JNIEnv *env, jobjec
         return;
     }
 
-    git_object *target = NULL;
-    git_object *tree = NULL;
-    int error = git_revparse_single(&target, repo, hex);
-    if (error == 0) {
-        error = git_object_peel(&tree, target, GIT_OBJECT_TREE);
-    }
+    git_tree *tree = NULL;
+    int error = lookup_tree(&tree, repo, hex);
     if (error == 0) {
         git_checkout_options options = GIT_CHECKOUT_OPTIONS_INIT;
         options.checkout_strategy = GIT_CHECKOUT_FORCE;
-        // 恢复绝不逐文件直写工作区:完整检出目标版本到独立目录,由 Kotlin 层用项目
-        // 既有的 pending + 原子移动模式整体替换,进程中途被杀不会留下半恢复工作区。
+        if (dir != NULL) {
+            // 暂存校验可能中止，这一步不能更新当前工作区的索引。
+            options.checkout_strategy |= GIT_CHECKOUT_DONT_UPDATE_INDEX | GIT_CHECKOUT_DONT_WRITE_INDEX;
+        }
         options.target_directory = dir;
-        error = git_checkout_tree(repo, tree, &options);
+        error = git_checkout_tree(repo, (git_object *)tree, &options);
     }
-    git_object_free(tree);
-    git_object_free(target);
+    git_tree_free(tree);
     (*env)->ReleaseStringUTFChars(env, oid_hex, hex);
     if (dir != NULL) (*env)->ReleaseStringUTFChars(env, target_dir, dir);
 
@@ -267,6 +285,102 @@ Java_com_aeibi_design_data_versions_git_Libgit2_isDirty(JNIEnv *env, jobject thi
     jboolean dirty = git_status_list_entrycount(status) > 0 ? JNI_TRUE : JNI_FALSE;
     git_status_list_free(status);
     return dirty;
+}
+
+/* 递归列出忽略路径，逐个检验目标忽略规则和文件冲突。 */
+JNIEXPORT jobjectArray JNICALL
+Java_com_aeibi_design_data_versions_git_Libgit2_listIgnored(JNIEnv *env, jobject thiz, jlong handle) {
+    ensure_init();
+    git_repository *repo = handle_to_repo(handle);
+
+    git_status_options options = GIT_STATUS_OPTIONS_INIT;
+    options.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
+    options.flags = GIT_STATUS_OPT_INCLUDE_IGNORED | GIT_STATUS_OPT_RECURSE_IGNORED_DIRS;
+
+    git_status_list *status = NULL;
+    if (git_status_list_new(&status, repo, &options) < 0) {
+        throw_last_error(env, "git status failed");
+        return NULL;
+    }
+    size_t total = git_status_list_entrycount(status);
+    size_t ignored_count = 0;
+    for (size_t i = 0; i < total; i++) {
+        const git_status_entry *entry = git_status_byindex(status, i);
+        if (entry != NULL && (entry->status & GIT_STATUS_IGNORED) != 0) {
+            ignored_count++;
+        }
+    }
+    jclass string_class = (*env)->FindClass(env, "java/lang/String");
+    if (string_class == NULL) {
+        git_status_list_free(status);
+        return NULL;
+    }
+    jobjectArray result = (*env)->NewObjectArray(env, (jsize)ignored_count, string_class, NULL);
+    if (result == NULL) {
+        git_status_list_free(status);
+        return NULL;
+    }
+    size_t out = 0;
+    for (size_t i = 0; i < total; i++) {
+        const git_status_entry *entry = git_status_byindex(status, i);
+        if (entry == NULL || (entry->status & GIT_STATUS_IGNORED) == 0) continue;
+        const char *path = entry->index_to_workdir ? entry->index_to_workdir->new_file.path : NULL;
+        if (path == NULL) {
+            git_status_list_free(status);
+            git_error_set_str(GIT_ERROR_INVALID, "Ignored status entry has no workdir path");
+            throw_last_error(env, "git status failed");
+            return NULL;
+        }
+        jstring jpath = (*env)->NewStringUTF(env, path);
+        if (jpath == NULL) {
+            git_status_list_free(status);
+            return NULL;
+        }
+        (*env)->SetObjectArrayElement(env, result, (jsize)out++, jpath);
+        (*env)->DeleteLocalRef(env, jpath);
+    }
+    git_status_list_free(status);
+    return result;
+}
+
+/* 在独立句柄中读取暂存文件的忽略规则，同时沿用该仓库的配置和排除文件。 */
+JNIEXPORT jstring JNICALL
+Java_com_aeibi_design_data_versions_git_Libgit2_firstUnignoredPath(JNIEnv *env, jobject thiz,
+                                                                    jlong handle, jstring target_dir,
+                                                                    jobjectArray relative_paths) {
+    git_repository *repo = handle_to_repo(handle);
+    const char *dir = (*env)->GetStringUTFChars(env, target_dir, NULL);
+    if (dir == NULL) return NULL;
+
+    git_repository *staged = NULL;
+    jstring result = NULL;
+    int error = git_repository_open(&staged, git_repository_path(repo));
+    if (error == 0) error = git_repository_set_workdir(staged, dir, 0);
+    (*env)->ReleaseStringUTFChars(env, target_dir, dir);
+
+    if (error == 0) {
+        jsize count = (*env)->GetArrayLength(env, relative_paths);
+        for (jsize i = 0; i < count; i++) {
+            jstring path = (jstring)(*env)->GetObjectArrayElement(env, relative_paths, i);
+            if (path == NULL) break;
+            const char *relative = (*env)->GetStringUTFChars(env, path, NULL);
+            if (relative == NULL) break;
+
+            int ignored = 0;
+            error = git_ignore_path_is_ignored(&ignored, staged, relative);
+            (*env)->ReleaseStringUTFChars(env, path, relative);
+            if (error == 0 && !ignored) {
+                result = path;
+                break;
+            }
+            (*env)->DeleteLocalRef(env, path);
+            if (error < 0) break;
+        }
+    }
+
+    git_repository_free(staged);
+    if (error < 0) throw_last_error(env, "could not check restored ignore rules");
+    return result;
 }
 
 JNIEXPORT void JNICALL

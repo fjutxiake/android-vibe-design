@@ -15,8 +15,8 @@ internal object Libgit2 {
     /** 打开（不存在时初始化）一个 git-dir 与工作区分离的仓库，返回原生句柄。 */
     external fun openOrInit(workDir: String, gitDir: String): Long
 
-    /** 等价 `git add -A` 后提交，返回新提交的 SHA-1。 */
-    external fun commitAll(handle: Long, message: String): String
+    /** 提交工作区，或直接提交 [restoredRevision] 的树，返回新提交的 SHA-1。 */
+    external fun commit(handle: Long, message: String, restoredRevision: String?): String
 
     /** 按时间倒序返回最近 limit 条提交，每条格式 `oid\ttime\tsummary`。 */
     external fun log(handle: Long, limit: Int): Array<String>
@@ -29,6 +29,12 @@ internal object Libgit2 {
 
     /** 工作区/索引相对 HEAD 是否有未提交改动（含未跟踪文件；ignored 文件不计）。 */
     external fun isDirty(handle: Long): Boolean
+
+    /** 递归列出工作区中被忽略的路径，保持相对路径。 */
+    external fun listIgnored(handle: Long): Array<String>
+
+    /** 返回不受目标工作区忽略规则保护的第一个路径。 */
+    external fun firstUnignoredPath(handle: Long, targetDirectory: String, paths: Array<String>): String?
 
     external fun close(handle: Long)
 }

@@ -1,10 +1,13 @@
 package com.aeibi.design.data.versions
 
+import com.aeibi.design.data.projectfiles.WorkspacePath
 import com.aeibi.design.data.projects.ProjectRepository
 import com.aeibi.design.data.projects.recoverInterruptedReplacement
 import com.aeibi.design.data.projects.replaceWorkspaceDirectory
 import com.aeibi.design.data.versions.git.Libgit2Repository
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -61,19 +64,55 @@ class GitVersionStorage(
                 val workspace = projectRepository.workspaceDirectory(projectId)
                 val projectDir = checkNotNull(workspace.parentFile) { "工作区目录异常: $workspace" }
 
-                // 1) 目标版本完整检出到 pending 目录：恢复过程绝不逐文件直写工作区，
-                //    进程中途被杀最多留下 pending 孤儿（下次打开时清理），工作区保持原状。
+                val ignored = repo.listIgnored()
                 val pending = File(projectDir, PENDING_DIR)
-                pending.deleteRecursively()
-                check(pending.isDirectory || pending.mkdirs()) { "恢复暂存目录不可用: $pending" }
-                repo.checkoutTreeTo(snapshotId, pending)
+                try {
+                    repo.checkoutTreeTo(snapshotId, pending)
+                    if (ignored.isNotEmpty()) {
+                        copyIgnoredIntoPending(ignored, workspace, pending)
+                        val exposedPath = repo.firstUnignoredPath(pending, ignored)
+                        check(exposedPath == null) {
+                            "Cannot restore: $exposedPath would no longer be ignored."
+                        }
+                    }
 
-                // 2) 复用项目既有的 pending + 原子移动模式整体替换工作区；
-                //    旧工作区连同未跟踪/ignored 文件一并消失，不会污染恢复结果。
-                replaceWorkspaceDirectory(projectDir, pending)
+                    // 校验成功后才替换工作区。恢复提交只包含目标快照的文件。
+                    replaceWorkspaceDirectory(projectDir, pending)
+                    repo.commitRestoredTree(snapshotId, encodeMessage(VersionTrigger.RESTORE, label))
+                } finally {
+                    clearPending(pending)
+                }
+            }
+        }
+    }
 
-                // 3) add_all 具备 add -A 语义，索引与工作区重建对齐后记为新提交。
-                repo.commitAll(encodeMessage(VersionTrigger.RESTORE, label))
+    private fun copyIgnoredIntoPending(ignored: Array<String>, workspace: File, pending: File) {
+        val sourcePaths = WorkspacePath(workspace)
+        val targetPaths = WorkspacePath(pending)
+        ignored.forEach { ignoredPath ->
+            val relative = ignoredPath.trimEnd('/')
+            val source = sourcePaths.resolve(relative)
+            val target = targetPaths.resolve(relative)
+            check(sourcePaths.relativePath(source) == relative && targetPaths.relativePath(target) == relative) {
+                "Cannot restore: $relative resolves through a symbolic link."
+            }
+            val targetPath = target.toPath()
+            if (source.isDirectory) {
+                // libgit2 may return an opaque entry for an ignored nested Git repository.
+                check(Files.newDirectoryStream(source.toPath()).use { !it.iterator().hasNext() }) {
+                    "Cannot restore: ignored directory $relative could not be fully enumerated."
+                }
+                check(!target.exists() || target.isDirectory) {
+                    "Cannot restore: ignored directory $relative conflicts with the snapshot."
+                }
+                Files.createDirectories(targetPath)
+            } else {
+                check(source.isFile) { "Cannot restore: ignored file $relative could not be read." }
+                check(!Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    "Cannot restore: ignored file $relative conflicts with the snapshot."
+                }
+                Files.createDirectories(targetPath.parent)
+                Files.copy(source.toPath(), targetPath, LinkOption.NOFOLLOW_LINKS)
             }
         }
     }
@@ -88,8 +127,17 @@ class GitVersionStorage(
         // 工作区静默建空目录，掩盖可恢复状态。
         recoverInterruptedReplacement(projectDir)
         File(gitDir, "index.lock").delete()
-        File(projectDir, PENDING_DIR).deleteRecursively()
+        clearPending(File(projectDir, PENDING_DIR))
         return Libgit2Repository.openOrInit(workspace, gitDir)
+    }
+
+    private fun clearPending(pending: File) {
+        val root = pending.toPath()
+        if (Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+            Files.walk(root).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
+        }
     }
 
     private fun encodeMessage(trigger: VersionTrigger, label: String): String = "${trigger.name}: $label"
