@@ -11,6 +11,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import java.io.File
@@ -44,10 +45,16 @@ class ShellActivity : ComponentActivity() {
             }
         )
 
-        when (config.build.mode) {
-            "asset-loader" -> loadFromAssets(newWebView, config.build)
-            "http-server" -> loadFromLocalServer(newWebView, config.build)
-            else -> loadingIndicator?.visibility = View.GONE
+        // 加载失败（config 畸形/入口缺失/路径越界）不闪退——降级为错误页（issue #62 P0-2）
+        runCatching {
+            when (config.build.mode) {
+                "asset-loader" -> loadFromAssets(newWebView, config.build)
+                "http-server" -> loadFromLocalServer(newWebView, config.build)
+                else -> error("Unsupported build mode: ${config.build.mode}")
+            }
+        }.onFailure { error ->
+            loadingIndicator?.visibility = View.GONE
+            showLoadError(error)
         }
     }
 
@@ -92,8 +99,32 @@ class ShellActivity : ComponentActivity() {
         webView?.invalidate()
     }
 
-    private fun readConfig(): WorkspaceConfig = assets.open("vibe.config.json").bufferedReader().use {
-        configJson.decodeFromString(WorkspaceConfig.serializer(), it.readText())
+    /** 加载失败时展示说明文字（导出包内嵌的 shell 没有布局资源依赖，用代码构建）。 */
+    private fun showLoadError(error: Throwable) {
+        val root = webView?.let { it.parent as? FrameLayout } ?: return
+        val detail = error.message ?: error::class.java.simpleName
+        val text = TextView(this).apply {
+            text = "Failed to load the app.\n\n$detail"
+            gravity = Gravity.CENTER
+            setPadding(64, 64, 64, 64)
+        }
+        root.addView(
+            text,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+    }
+
+    private fun readConfig(): WorkspaceConfig = runCatching {
+        assets.open("vibe.config.json").bufferedReader().use {
+            configJson.decodeFromString(WorkspaceConfig.serializer(), it.readText())
+        }
+    }.getOrElse {
+        // 畸形或缺失的 config 降级为默认值（配合 onCreate 的加载失败兜底，不再启动即崩）
+        WorkspaceConfig()
     }
 
     private fun loadFromAssets(webView: WebView, config: WebRuntimeConfig) {

@@ -10,6 +10,7 @@ import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,13 +27,13 @@ class ApkExporterTest {
     fun export_existingProjectIcon_writesLauncherAndRoundIcon() {
         val projectDirectory = temporaryFolder.newFolder("projects", "project-id")
         val workspace = File(projectDirectory, "workspace").apply { mkdir() }
-        val index = File(workspace, "index.html").apply { writeText("<h1>Exported project</h1>") }
+        val index = File(workspace, "index..html").apply { writeText("<h1>Exported project</h1>") }
         val script = File(workspace, "scripts/app.js").apply {
             parentFile?.mkdirs()
             writeText("console.log('exported')")
         }
         val config = File(workspace, "vibe.config.json").apply {
-            writeText("""{"build":{"mode":"asset-loader","root":".","entry":"index.html"}}""")
+            writeText("""{"build":{"mode":"asset-loader","root":".","entry":"index..html"}}""")
         }
         val projectIcon = File(projectDirectory, "icon-123e4567-e89b-12d3-a456-426614174000.png")
         Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply {
@@ -81,7 +82,7 @@ class ApkExporterTest {
             val iconSource = requireNotNull(apk.getInputSource("res/drawable/project_icon.png"))
             assertArrayEquals(projectIcon.readBytes(), iconSource.openStream().use { it.readBytes() })
 
-            assertAssetEquals(apk, "assets/frontend_app/index.html", index)
+            assertAssetEquals(apk, "assets/frontend_app/index..html", index)
             assertAssetEquals(apk, "assets/frontend_app/scripts/app.js", script)
             assertAssetEquals(apk, "assets/frontend_app/vibe.config.json", config)
             assertAssetEquals(apk, "assets/vibe.config.json", config)
@@ -108,6 +109,43 @@ class ApkExporterTest {
             assertEquals(0, apk.androidManifest.roundIconResourceId)
             assertEquals(null, apk.getInputSource("res/drawable/project_icon.png"))
         }
+    }
+
+    @Test
+    fun export_malformedConfig_fails() {
+        assertThrows(IllegalStateException::class.java) {
+            exportWithConfig("""{"build":{"mode":"asset-loader","entry":"index.html""")
+        }
+        assertTrue(!File(temporaryFolder.root, "exported.apk").isFile)
+    }
+
+    @Test
+    fun export_configEscapingWorkspace_fails() {
+        assertThrows(IllegalArgumentException::class.java) {
+            exportWithConfig("""{"build":{"mode":"asset-loader","root":"..","entry":"index.html"}}""")
+        }
+        assertTrue(!File(temporaryFolder.root, "exported.apk").isFile)
+    }
+
+    @Test
+    fun export_invalidFallbackType_fails() {
+        assertThrows(IllegalStateException::class.java) {
+            exportWithConfig("""{"build":{"mode":"http-server","fallback":true}}""")
+        }
+        assertTrue(!File(temporaryFolder.root, "exported.apk").isFile)
+    }
+
+    private fun exportWithConfig(config: String) {
+        val workspace = temporaryFolder.newFolder("workspace")
+        File(workspace, "vibe.config.json").writeText(config)
+        ApkExporter(context).export(
+            workspace = workspace,
+            packageName = "com.example.project",
+            appName = "Project",
+            versionCode = 1,
+            versionName = "1.0",
+            output = File(temporaryFolder.root, "exported.apk")
+        )
     }
 
     private fun assertAssetEquals(apk: ApkModule, path: String, expected: File) {
