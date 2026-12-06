@@ -42,10 +42,11 @@ class AiProviderRepository @Inject constructor(
         require(normalized.endpoint.isNotEmpty()) { "API endpoint is required" }
         require(normalized.models.isNotEmpty()) { "At least one model is required" }
 
-        secureStore.put(normalized.id, apiKey)
-
         context.aiSettingsDataStore.edit { preferences ->
             val current = decodeSettings(preferences)
+            if (apiKey.isNotBlank() || current.providers.none { it.id == normalized.id }) {
+                secureStore.put(normalized.id, apiKey.ifBlank { "" })
+            }
             val providers = current.providers
                 .filterNot { it.id == normalized.id }
                 .plus(normalized)
