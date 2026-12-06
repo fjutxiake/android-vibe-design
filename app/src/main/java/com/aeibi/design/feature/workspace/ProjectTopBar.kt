@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import com.aeibi.design.R
 
 @Composable
@@ -24,7 +25,7 @@ fun ProjectTopBar(
     onMoreClick: () -> Unit
 ) {
     TopAppBar(
-        title = { Text(projectName) },
+        title = { Text(projectName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = {
             IconButton(onClick = onBackClick) {
                 Icon(
