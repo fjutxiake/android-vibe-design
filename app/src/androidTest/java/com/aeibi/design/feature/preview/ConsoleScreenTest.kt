@@ -1,9 +1,11 @@
 package com.aeibi.design.feature.preview
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -71,29 +73,32 @@ class ConsoleScreenTest {
     }
 
     @Test
-    fun multipleSelectionIsBatched() {
+    fun duplicateLogsCanBeSelectedIndependently() {
         var added: List<RuntimeLogEntry>? = null
         composeTestRule.setContent {
             ConsoleScreen(
                 logs = flowOf(
                     listOf(
-                        logEntry("error one", level = "ERROR"),
-                        logEntry("error two", level = "ERROR")
+                        logEntry("error", level = "ERROR"),
+                        logEntry("error", level = "ERROR")
                     )
                 ),
                 onAddToChatClick = { added = it }
             )
         }
 
-        composeTestRule.onNodeWithText("error one").performClick()
-        composeTestRule.onNodeWithText("error two").performClick()
+        val duplicates = composeTestRule.onAllNodesWithText("error").assertCountEquals(2)
+        duplicates[0].performClick()
+        duplicates[1].performClick()
         composeTestRule.onNodeWithText(text(R.string.preview_console_add_selected, 2)).performClick()
 
         assertEquals(2, requireNotNull(added).size)
     }
 
+    private var nextSeq = 0L
+
     private fun logEntry(message: String, level: String = "LOG", source: String = "") =
-        RuntimeLogEntry(level = level, message = message, source = source, timestamp = 1L)
+        RuntimeLogEntry(level = level, message = message, source = source, timestamp = 1L, seq = ++nextSeq)
 
     private fun text(id: Int, vararg args: Any): String = composeTestRule.activity.getString(id, *args)
 }

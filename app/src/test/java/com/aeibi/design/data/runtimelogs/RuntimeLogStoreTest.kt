@@ -23,6 +23,17 @@ class RuntimeLogStoreTest {
     }
 
     @Test
+    fun record_isolatesDuplicatesWithSameTimestampAndMessage() {
+        // Console 列表以 RuntimeLogEntry 为 key——同毫秒同文本的错误刷屏不能撞 key。
+        store.record(PROJECT_A, entry(message = "boom"))
+        store.record(PROJECT_A, entry(message = "boom"))
+
+        val entries = store.snapshot(PROJECT_A)
+        assertEquals(2, entries.size)
+        assertTrue(entries[0].seq != entries[1].seq)
+    }
+
+    @Test
     fun record_capsAtMaxEntries() {
         repeat(250) { store.record(PROJECT_A, entry(message = "m$it")) }
 

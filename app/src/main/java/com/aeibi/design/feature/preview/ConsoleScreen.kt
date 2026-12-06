@@ -222,4 +222,4 @@ private fun ConsoleLogRow(
     }
 }
 
-private fun RuntimeLogEntry.key(): String = "$timestamp-${message.hashCode()}"
+private fun RuntimeLogEntry.key(): String = "log-$seq"

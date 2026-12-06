@@ -8,7 +8,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** 运行时日志条目（数据层模型——UI 与 agent 工具共用的单一来源）。 */
-data class RuntimeLogEntry(val level: String, val message: String, val source: String = "", val timestamp: Long = 0L)
+data class RuntimeLogEntry(
+    val level: String,
+    val message: String,
+    val source: String = "",
+    val timestamp: Long = 0L,
+    /** [RuntimeLogStore.record] 写入时赋值的单调序号（进程内唯一）——同毫秒同文本去到不同 key。 */
+    val seq: Long = 0L
+)
 
 /**
  * 预览 WebView 运行时日志——**单一来源**：Console 展示与 agent 的
@@ -22,6 +29,7 @@ class RuntimeLogStore @Inject constructor() {
 
     private val lock = Any()
     private val buffers = mutableMapOf<String, MutableStateFlow<List<RuntimeLogEntry>>>()
+    private var lastSeq = 0L
 
     /** 观察某项目的当前日志（Console 面板展示源）。 */
     fun observe(projectId: String): Flow<List<RuntimeLogEntry>> = synchronized(lock) {
@@ -32,7 +40,7 @@ class RuntimeLogStore @Inject constructor() {
         synchronized(lock) {
             val flow = buffers.getOrPut(projectId) { MutableStateFlow(emptyList()) }
             val buffer = ArrayDeque(flow.value)
-            buffer.addLast(entry)
+            buffer.addLast(entry.copy(seq = ++lastSeq))
             while (buffer.size > MAX_ENTRIES) buffer.removeFirst()
             flow.value = buffer.toList()
         }
