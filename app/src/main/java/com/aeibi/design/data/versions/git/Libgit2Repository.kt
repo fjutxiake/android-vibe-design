@@ -11,11 +11,14 @@ data class GitCommit(val oid: String, val time: Long, val summary: String)
  * 每个实例持有原生句柄，用完必须 close（或 use {}）。
  *
  * 恢复编排在 [com.aeibi.design.data.versions.GitVersionStorage]：先检出目标版本到
- * 独立目录，再整体替换工作区，最后用 [commitAll] 把恢复结果记为新提交。
+ * 独立目录，再整体替换工作区，最后用 [commitRestoredTree] 记录目标版本的文件树。
  */
 class Libgit2Repository private constructor(private val handle: Long) : AutoCloseable {
 
-    fun commitAll(message: String): String = Libgit2.commitAll(handle, message)
+    fun commitAll(message: String): String = Libgit2.commit(handle, message, restoredRevision = null)
+
+    fun commitRestoredTree(snapshotId: String, message: String): String =
+        Libgit2.commit(handle, message, restoredRevision = snapshotId)
 
     fun log(limit: Int = DEFAULT_LOG_LIMIT): List<GitCommit> = Libgit2.log(handle, limit).map { line ->
         val parts = line.split('\t', limit = 3)
@@ -32,6 +35,12 @@ class Libgit2Repository private constructor(private val handle: Long) : AutoClos
 
     /** 工作区/索引相对 HEAD 是否有未提交改动（含未跟踪文件；ignored 文件不计）。 */
     fun hasUncommittedChanges(): Boolean = Libgit2.isDirty(handle)
+
+    /** 递归列出工作区中被忽略的相对路径。 */
+    fun listIgnored(): Array<String> = Libgit2.listIgnored(handle)
+
+    fun firstUnignoredPath(targetDirectory: File, paths: Array<String>): String? =
+        Libgit2.firstUnignoredPath(handle, targetDirectory.absolutePath, paths)
 
     override fun close() {
         Libgit2.close(handle)
