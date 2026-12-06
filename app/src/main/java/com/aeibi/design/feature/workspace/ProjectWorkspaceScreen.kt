@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -277,20 +278,26 @@ internal fun WorkspacePreviewPane(
     onBackClick: () -> Unit = {},
     onFullscreenClick: () -> Unit = {},
     onConsoleClick: () -> Unit = {},
-    webViewFactory: (Context, ProjectWorkspaceViewModel) -> WebView = ::createPreviewWebView
+    webViewFactory: (Context, ProjectWorkspaceViewModel, (WebView) -> Unit) -> WebView = ::createPreviewWebView
 ) {
     val context = LocalContext.current
     var previewOpened by remember(projectId) { mutableStateOf(false) }
     var webView by remember(projectId) { mutableStateOf<WebView?>(null) }
 
     LaunchedEffect(visible, projectId) {
-        if (visible) {
-            if (!previewOpened) {
-                previewOpened = true
-                viewModel.startPreview(projectId)
-            }
-            if (webView == null) {
-                webView = webViewFactory(context, viewModel)
+        if (visible && !previewOpened) {
+            previewOpened = true
+            viewModel.startPreview(projectId)
+        }
+    }
+
+    LaunchedEffect(visible, state.status, webView) {
+        if (visible && state.status == PreviewStatus.RUNNING && webView == null) {
+            webView = webViewFactory(context, viewModel) { crashedWebView ->
+                if (webView === crashedWebView) {
+                    webView = null
+                    viewModel.onRenderProcessGone()
+                }
             }
         }
     }
@@ -322,7 +329,6 @@ internal fun WorkspacePreviewPane(
         DisposableEffect(previewWebView) {
             onDispose {
                 (previewWebView.parent as? ViewGroup)?.removeView(previewWebView)
-                previewWebView.stopLoading()
                 previewWebView.destroy()
             }
         }
@@ -361,8 +367,12 @@ internal fun WorkspacePreviewPane(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun createPreviewWebView(context: Context, viewModel: ProjectWorkspaceViewModel): WebView =
-    WebView(context).apply {
+private fun createPreviewWebView(
+    context: Context,
+    viewModel: ProjectWorkspaceViewModel,
+    onRendererGone: (WebView) -> Unit
+): WebView {
+    return WebView(context).apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -370,6 +380,11 @@ private fun createPreviewWebView(context: Context, viewModel: ProjectWorkspaceVi
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? =
                 viewModel.shouldInterceptRequest(request.url)
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                onRendererGone(view)
+                return true
+            }
 
             // 主 frame 加载失败写入运行日志（Console 可见、agent 可读）——不打断用户。
             override fun onReceivedError(
@@ -407,3 +422,4 @@ private fun createPreviewWebView(context: Context, viewModel: ProjectWorkspaceVi
             }
         }
     }
+}

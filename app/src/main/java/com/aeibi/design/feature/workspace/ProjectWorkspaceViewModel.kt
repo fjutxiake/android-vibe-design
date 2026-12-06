@@ -163,6 +163,18 @@ class ProjectWorkspaceViewModel internal constructor(
         _previewUiState.update { it.copy(reloadRequestTick = it.reloadRequestTick + 1) }
     }
 
+    internal fun onRenderProcessGone() {
+        if (_previewUiState.value.status != PreviewStatus.RUNNING) return
+        _previewUiState.value = PreviewUiState(status = PreviewStatus.STOPPING)
+        viewModelScope.launch {
+            withContext(ioDispatcher) { runCatching { stopBackends() } }
+            _previewUiState.value = PreviewUiState(
+                status = PreviewStatus.FAILED,
+                errorMessage = "Preview render process crashed. Restart the preview."
+            )
+        }
+    }
+
     private fun recordLogEntry(level: String, message: String, source: String) {
         if (_previewUiState.value.status != PreviewStatus.RUNNING) return
         runtimeLogStore.record(

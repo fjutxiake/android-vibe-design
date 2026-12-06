@@ -116,6 +116,32 @@ class ProjectWorkspaceViewModelTest {
     }
 
     @Test
+    fun renderProcessGone_movesRunningPreviewToFailedAndAllowsRestart() {
+        // WebViewClient.onRenderProcessGone 已 return true（宿主不被杀），此处验证状态机：
+        // RUNNING → FAILED 且可重启（issue #62 P0-4）
+        val fixture = fixture("""{"preview":{"mode":"asset-loader"}}""")
+        fixture.viewModel.startPreview(PROJECT_ID)
+        awaitStatus(fixture.viewModel, PreviewStatus.RUNNING)
+
+        fixture.viewModel.onRenderProcessGone()
+        val failed = awaitStatus(fixture.viewModel, PreviewStatus.FAILED)
+        assertTrue(failed.errorMessage != null)
+
+        fixture.viewModel.startPreview(PROJECT_ID)
+        awaitStatus(fixture.viewModel, PreviewStatus.RUNNING)
+        fixture.stop()
+    }
+
+    @Test
+    fun renderProcessGone_ignoredWhenNotRunning() {
+        val fixture = fixture("""{"preview":{"mode":"asset-loader"}}""")
+
+        fixture.viewModel.onRenderProcessGone()
+
+        assertEquals(PreviewStatus.STOPPED, fixture.viewModel.previewUiState.value.status)
+    }
+
+    @Test
     fun consoleMessages_accumulateInStoreAllLevelsWhileRunningAndClear() {
         val fixture = fixture()
         File(fixture.workspace, "index.html").writeText("preview")
