@@ -1,5 +1,7 @@
 package com.aeibi.design.data.runtimelogs
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,6 +41,19 @@ class RuntimeLogStoreTest {
         store.clear(PROJECT_A)
 
         assertTrue(store.snapshot(PROJECT_A).isEmpty())
+    }
+
+    @Test
+    fun clear_keepsFlowAliveForLaterRecords() = runTest {
+        val logs = store.observe(PROJECT_A)
+        store.record(PROJECT_A, entry(message = "before"))
+        assertEquals(listOf("before"), logs.first().map { it.message })
+
+        store.clear(PROJECT_A)
+        assertTrue(logs.first().isEmpty())
+
+        store.record(PROJECT_A, entry(message = "after"))
+        assertEquals(listOf("after"), logs.first().map { it.message })
     }
 
     @Test
