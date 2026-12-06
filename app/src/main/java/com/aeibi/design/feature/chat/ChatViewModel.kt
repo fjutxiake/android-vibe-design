@@ -201,14 +201,10 @@ class ChatViewModel @Inject constructor(
     private fun observeEntries(sessionId: String) {
         entriesJob?.cancel()
         entriesJob = viewModelScope.launch {
-            android.util.Log.d("ChatDebug", "observeEntries start recover session=$sessionId")
             sessionRepository.recoverInterruptedSession(sessionId)
-            android.util.Log.d("ChatDebug", "observeEntries recover done, collecting session=$sessionId")
             sessionRepository.observeEntries(sessionId).collect { entries ->
                 if (this@ChatViewModel.sessionId != sessionId) return@collect
-                android.util.Log.d("ChatDebug", "observeEntries emit count=${entries.size} session=$sessionId")
                 val timeline = entries.toTimeline(sessionRepository)
-                android.util.Log.d("ChatDebug", "observeEntries timeline=${timeline.size}")
                 val assistantMessageCount = entries.count { entry ->
                     entry.type == SessionEntryType.MESSAGE.name &&
                         sessionRepository.decodeMessage(entry).origin == MessageOrigin.ASSISTANT
