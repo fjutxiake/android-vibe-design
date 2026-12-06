@@ -59,7 +59,7 @@ class ProjectWorkspaceScreenTest {
                     state = state,
                     viewModel = fixture.viewModel,
                     onBackClick = { previewVisible = false },
-                    webViewFactory = { webViewContext, _ ->
+                    webViewFactory = { webViewContext, _, _ ->
                         TrackingWebView(webViewContext).also { webView = it }
                     }
                 )
@@ -104,7 +104,7 @@ class ProjectWorkspaceScreenTest {
                     fullscreen = false,
                     state = state,
                     viewModel = fixture.viewModel,
-                    webViewFactory = { webViewContext, _ ->
+                    webViewFactory = { webViewContext, _, _ ->
                         TrackingWebView(webViewContext).also { webView = it }
                     }
                 )
@@ -126,6 +126,46 @@ class ProjectWorkspaceScreenTest {
             webView?.destroyCalls == 1
         }
         assertPortClosed(url)
+    }
+
+    @Test
+    fun restartingAfterRendererExitCreatesANewWebView() {
+        val fixture = fixture()
+        val webViews = mutableListOf<TrackingWebView>()
+        lateinit var notifyRendererGone: (WebView) -> Unit
+        composeTestRule.setContent {
+            val state by fixture.viewModel.previewUiState.collectAsState()
+            WorkspacePreviewPane(
+                projectId = PROJECT_ID,
+                visible = true,
+                fullscreen = false,
+                state = state,
+                viewModel = fixture.viewModel,
+                webViewFactory = { context, _, onRendererGone ->
+                    notifyRendererGone = onRendererGone
+                    TrackingWebView(context).also(webViews::add)
+                }
+            )
+        }
+
+        try {
+            composeTestRule.waitUntil(timeoutMillis = 5_000) { webViews.size == 1 }
+            val firstWebView = webViews.single()
+            val oldUrl = requireNotNull(fixture.viewModel.previewUiState.value.url)
+            composeTestRule.runOnIdle { notifyRendererGone(firstWebView) }
+            composeTestRule.waitUntil(timeoutMillis = 5_000) {
+                fixture.viewModel.previewUiState.value.status == PreviewStatus.FAILED && firstWebView.destroyCalls == 1
+            }
+            assertPortClosed(oldUrl)
+
+            composeTestRule
+                .onNodeWithContentDescription(composeTestRule.activity.getString(R.string.preview_cd_start))
+                .performClick()
+            composeTestRule.waitUntil(timeoutMillis = 5_000) { webViews.size == 2 }
+            assertHttpResponse(requireNotNull(fixture.viewModel.previewUiState.value.url), "preview")
+        } finally {
+            composeTestRule.runOnUiThread { fixture.store.clear() }
+        }
     }
 
     private fun fixture(): Fixture {
